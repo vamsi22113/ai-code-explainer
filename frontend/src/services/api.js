@@ -3,7 +3,7 @@ import axios from 'axios';
 const API_BASE_URL =
   window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1'
     ? 'http://localhost:3450/api'
-    : 'https://notes-management-system-2-vzab.onrender.com/api';
+    : 'https://ai-code-explainer-862d.onrender.com/api';
 
 const api = axios.create({
   baseURL: API_BASE_URL,

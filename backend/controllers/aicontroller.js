@@ -178,41 +178,62 @@ const generateExplanation = async (code, mode = "beginner") => {
     systemPrompt = "Suggest code optimizations for memory footprint and speed. Output the optimized code block and details of the changes. Do not use emojis.";
   }
 
-  let geminiKey = process.env.GEMINI_API_KEY;
-  let openAIKey = process.env.OPENAI_API_KEY;
+  let geminiKey = process.env.GEMINI_API_KEY || process.env.gemini_api_key || process.env.GEMINI_API || process.env.gemini_api || process.env.gemini || process.env.GEMINI;
+  let openAIKey = process.env.OPENAI_API_KEY || process.env.openai_api_key || process.env.OPENAI_API || process.env.openai_api || process.env.openai || process.env.OPENAI;
 
   // Auto-detect if user misconfigured Gemini key in OpenAI env variable
-  if (openAIKey && openAIKey.startsWith("AIzaSy")) {
+  if (openAIKey && (openAIKey.startsWith("AIzaSy") || openAIKey.startsWith("AQ."))) {
     geminiKey = openAIKey;
     openAIKey = null;
   }
 
   // 1. Try Gemini API
   if (geminiKey && geminiKey.length > 10) {
-    try {
-      const axios = require("axios");
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key=${geminiKey}`;
-      const response = await axios.post(url, {
-        contents: [
-          {
-            role: "user",
-            parts: [
-              {
-                text: `${systemPrompt}\n\nCode to analyze:\n\`\`\`\n${code}\n\`\`\``
-              }
-            ]
+    let attempts = 0;
+    const maxAttempts = 3;
+    let delayMs = 1500; // Start with 1.5 seconds delay
+    
+    while (attempts < maxAttempts) {
+      try {
+        const axios = require("axios");
+        const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-lite-latest:generateContent?key=${geminiKey}`;
+        const response = await axios.post(url, {
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  text: `${systemPrompt}\n\nCode to analyze:\n\`\`\`\n${code}\n\`\`\``
+                }
+              ]
+            }
+          ],
+          generationConfig: {
+            temperature: 0.15
           }
-        ],
-        generationConfig: {
-          temperature: 0.15
-        }
-      });
+        }, {
+          timeout: 15000
+        });
 
-      if (response.data && response.data.candidates && response.data.candidates[0].content.parts[0].text) {
-        return response.data.candidates[0].content.parts[0].text;
+        if (response.data && response.data.candidates && response.data.candidates[0].content.parts[0].text) {
+          return response.data.candidates[0].content.parts[0].text;
+        }
+      } catch (err) {
+        attempts++;
+        const status = err.response ? err.response.status : null;
+        const isTransient = status === 503 || status === 429 || status === 500 || status === 408;
+        
+        console.warn(`⚠️ Gemini API attempt ${attempts} failed (${status || err.message}).`);
+        
+        if (attempts >= maxAttempts || !isTransient) {
+          console.warn("⚠️ Stopping Gemini API retries. Falling back.");
+          break; 
+        }
+        
+        console.warn(`🔄 Retrying Gemini API in ${delayMs}ms...`);
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+        delayMs *= 2.5; 
       }
-    } catch (err) {
-      console.warn("⚠️ Gemini API call failed, falling back.", err.message);
     }
   }
 
@@ -237,13 +258,28 @@ const generateExplanation = async (code, mode = "beginner") => {
   return generateOfflineExplanation(code, mode);
 };
 
-const isOfflineExplanation = (text) => {
+const isOfflineExplanation = (text, code) => {
   if (!text) return true;
-  return text.includes("This block executes standard") || 
-         text.includes("A detailed review of the runtime characteristics") || 
-         text.includes("Potential issues and reliability risks identified") || 
-         text.includes("Replaced block variables with constant bindings") ||
-         text.includes("Applied early return guard clauses");
+  const t = text.trim();
+  
+  // Beginner Mode checks
+  const isBeginnerDummy = t.includes("### Code Explanation (") && code && t.endsWith(code.trim());
+  
+  // Advanced Mode checks
+  const isAdvancedDummy = t.includes("A detailed review of the runtime characteristics") || t.includes("### Technical Analysis (");
+  
+  // Debug Mode checks
+  const isDebugDummy = t.includes("### Debug & Code Audit (") || 
+                       t.includes("No critical syntax faults or logic loopholes were identified during static evaluation") || 
+                       t.includes("Potential issues and reliability risks identified");
+                       
+  // Optimize Mode checks
+  const isOptimizeDummy = t.includes("### Algorithmic Optimization (") || 
+                          t.includes("Analysis of performance limitations and suggestions for optimization.") ||
+                          t.includes("Replaced block variables with constant bindings") ||
+                          t.includes("Applied early return guard clauses");
+                          
+  return isBeginnerDummy || isAdvancedDummy || isDebugDummy || isOptimizeDummy;
 };
 
 const explanation = async (req, res) => {
@@ -269,7 +305,7 @@ const explanation = async (req, res) => {
 
     // Only return cached response if it's NOT a dummy offline explanation,
     // OR if the user still doesn't have an API key configured.
-    if (existingSnippet && (!hasApiKey || !isOfflineExplanation(existingSnippet.explanation))) {
+    if (existingSnippet && (!hasApiKey || !isOfflineExplanation(existingSnippet.explanation, code))) {
       return res.status(200).json({
         message: "Fetched from cache",
         data: existingSnippet
